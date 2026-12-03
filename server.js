@@ -4,9 +4,10 @@ const WebSocket = require("ws");
 const fs = require("fs");
 const path = require("path");
 
+// Store connected users
 const clients = new Map();
 
-// Files the server is allowed to serve
+// Files available to the browser
 const publicFiles = {
     "/": "index.html",
     "/index.html": "index.html",
@@ -14,39 +15,46 @@ const publicFiles = {
     "/client.js": "client.js"
 };
 
-// HTTP server for the website
+// MIME types
+const contentTypes = {
+    "index.html": "text/html",
+    "style.css": "text/css",
+    "client.js": "text/javascript"
+};
+
+// Create HTTP server
 const server = http.createServer((req, res) => {
-    const fileName = publicFiles[req.url];
+    const pathname = new URL(
+        req.url,
+        "http://localhost"
+    ).pathname;
+
+    const fileName = publicFiles[pathname];
 
     if (!fileName) {
         res.writeHead(404, {
             "Content-Type": "text/plain"
         });
+
         res.end("Page not found");
         return;
     }
 
-    // FIXED: Removed the extra space after "public"
-    const filePath = path.join(__dirname, "public", fileName);
-
-    const contentTypes = {
-        "index.html": "text/html",
-        "style.css": "text/css",
-        "client.js": "text/javascript"
-    };
+    const filePath = path.join(
+        __dirname,
+        "public",
+        fileName
+    );
 
     fs.readFile(filePath, (error, content) => {
         if (error) {
-            console.error("FILE ERROR:", error);
-
-            // FIXED: Correct variable capitalization
-            console.error("ATTEMPTED PATH:", filePath);
+            console.error("File error:", error.message);
 
             res.writeHead(500, {
                 "Content-Type": "text/plain"
             });
 
-            res.end("Server error: " + error.message);
+            res.end("Internal server error");
             return;
         }
 
@@ -58,51 +66,68 @@ const server = http.createServer((req, res) => {
     });
 });
 
-// WebSocket server
-const wss = new WebSocket.Server({ server });
+// Create WebSocket server
+const wss = new WebSocket.Server({
+    server,
+    maxPayload: 1024 * 1024
+});
 
-// Send a message to one client
+// Send data to one client
 function sendMessage(socket, data) {
     if (socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify(data));
     }
 }
 
-// Broadcast a message to all registered clients
+// Send data to all connected clients
 function broadcast(data) {
     for (const socket of clients.keys()) {
         sendMessage(socket, data);
     }
 }
 
-// Broadcast the online users list
+// Update online users
 function broadcastUserList() {
-    const usernames = Array.from(clients.values());
-
     broadcast({
         type: "user-list",
-        users: usernames
+        users: Array.from(clients.values())
     });
 }
 
+// Handle new WebSocket connections
 wss.on("connection", (socket) => {
     console.log("A client has connected.");
 
+    // Welcome message
     sendMessage(socket, {
         type: "welcome",
         message: "Connected to the chat server. Please choose a username."
     });
 
+    // Handle incoming messages
     socket.on("message", (data) => {
         let message;
 
-        // Parse JSON
+        // Validate JSON
         try {
             message = JSON.parse(data.toString());
-        } catch (error) {
+        } catch {
             sendMessage(socket, {
                 type: "error",
                 message: "Invalid JSON message."
+            });
+            return;
+        }
+
+        // Validate message structure
+        if (
+            !message ||
+            typeof message !== "object" ||
+            Array.isArray(message)
+        ) {
+            sendMessage(socket, {
+                type: "error",
+                message: "Invalid message format."
             });
             return;
         }
@@ -122,23 +147,24 @@ wss.on("connection", (socket) => {
                 return;
             }
 
-            // Check duplicate username
+            if (clients.has(socket)) {
+                sendMessage(socket, {
+                    type: "error",
+                    message: "You are already registered."
+                });
+                return;
+            }
+
+            // Prevent duplicate usernames
             const usernameExists = Array.from(clients.values())
-                .some(name => name.toLowerCase() === username.toLowerCase());
+                .some(name =>
+                    name.toLowerCase() === username.toLowerCase()
+                );
 
             if (usernameExists) {
                 sendMessage(socket, {
                     type: "error",
                     message: "Username is already taken. Try another."
-                });
-                return;
-            }
-
-            // Prevent registering twice
-            if (clients.has(socket)) {
-                sendMessage(socket, {
-                    type: "error",
-                    message: "You are already registered."
                 });
                 return;
             }
@@ -150,7 +176,7 @@ wss.on("connection", (socket) => {
 
             sendMessage(socket, {
                 type: "joined",
-                username: username,
+                username,
                 message: `Welcome, ${username}!`
             });
 
@@ -160,11 +186,10 @@ wss.on("connection", (socket) => {
             });
 
             broadcastUserList();
-
             return;
         }
 
-        // Ensure user is registered
+        // Require registration before chatting
         if (!clients.has(socket)) {
             sendMessage(socket, {
                 type: "error",
@@ -198,18 +223,19 @@ wss.on("connection", (socket) => {
 
             const username = clients.get(socket);
 
+            // Broadcast chat message
             broadcast({
                 type: "chat",
-                username: username,
-                text: text,
+                username,
+                text,
                 timestamp: new Date().toISOString()
             });
 
             console.log(`${username}: ${text}`);
-
             return;
         }
 
+        // Handle unsupported message types
         sendMessage(socket, {
             type: "error",
             message: "Unknown message type."
@@ -236,15 +262,15 @@ wss.on("connection", (socket) => {
         }
     });
 
-    // Handle socket errors
+    // Handle connection errors
     socket.on("error", (error) => {
-        console.error("Socket error:", error.message);
+        console.error("WebSocket error:", error.message);
     });
 });
 
-// Start server
+// Start the application
 const PORT = process.env.PORT || 3000;
 
 server.listen(PORT, "0.0.0.0", () => {
-    console.log(`Chat server is running on port ${PORT}`);
+    console.log(`Chat server running on port ${PORT}`);
 });
